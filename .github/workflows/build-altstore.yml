@@ -1,0 +1,68 @@
+name: Build patched AltStore
+on:
+  push:
+    branches: [altstore-gsa-fix]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: ci
+      - uses: actions/checkout@v5
+        with:
+          repository: altstoreio/AltStore
+          ref: 96adc5d8eac21b862b3f4d773e56e58f0a7e86e6
+          submodules: recursive
+          path: AltStore
+          persist-credentials: false
+      - name: Apply sign-in fix
+        working-directory: AltStore/Dependencies/AltSign
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e639bdfbea185d5c229b11f62e25c5d78649d5c4
+          git apply --verbose "$GITHUB_WORKSPACE/ci/pr68.diff"
+          git diff --stat
+          test "$(git diff --numstat | awk '{print $1"-"$2}')" = 4-0
+      - name: Repack libcurl for the current linker
+        working-directory: AltStore
+        run: |
+          set -euo pipefail
+          lipo -info Dependencies/libcurl/libcurl.a
+          mkdir "$RUNNER_TEMP/o"
+          lipo Dependencies/libcurl/libcurl.a -thin arm64 -output "$RUNNER_TEMP/thin.a"
+          (cd "$RUNNER_TEMP/o" && ar -x ../thin.a && chmod 644 *.o)
+          libtool -static -o Dependencies/libcurl/libcurl.a "$RUNNER_TEMP"/o/*.o
+      - name: Build
+        working-directory: AltStore
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+          xcodebuild -workspace AltStore.xcworkspace -scheme AltStore -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            -skipPackagePluginValidation -skipMacroValidation \
+            IPHONEOS_DEPLOYMENT_TARGET=17.4 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -nE "error:|ld: |Undefined|BUILD FAILED" "$RUNNER_TEMP/build.log" | head -60; tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -3 "$RUNNER_TEMP/build.log"
+      - name: Package unsigned IPA
+        working-directory: AltStore
+        run: |
+          set -euo pipefail
+          app=build/Build/Products/Release-iphoneos/AltStore.app
+          find "$app" -maxdepth 3 | grep -vE '\.(png|lproj|nib)$' | head -60
+          mkdir -p out/Payload; ditto "$app" out/Payload/AltStore.app
+          (cd out && zip -qry ../AltStore-gsa-fix-unsigned.ipa Payload)
+          shasum -a 256 AltStore-gsa-fix-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: altstore-gsa-fix
+          path: AltStore/AltStore-gsa-fix-unsigned.ipa
+          if-no-files-found: error

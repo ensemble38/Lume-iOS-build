@@ -44,7 +44,8 @@ jobs:
         run: |
           set -euo pipefail
           ls -d /Applications/Xcode*.app
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          # Same Xcode as the official 2.3.4 build; newer clang rejects corecrypto under -Werror.
+          sudo xcode-select -s /Applications/Xcode_26.2.app
           xcodebuild -version
           xcodebuild -workspace AltStore.xcworkspace -scheme AltStore -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
